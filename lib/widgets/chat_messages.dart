@@ -1,76 +1,124 @@
-import 'package:chat_app/widgets/message_bubble.dart';
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
-class ChatMessages extends StatelessWidget {
-  const ChatMessages({super.key});
+import '../l10n/translations.dart';
+import '../models/message_model.dart';
+import '../services/chat_service.dart';
+import 'message_bubble.dart';
+
+class ChatMessages extends StatefulWidget {
+  const ChatMessages({super.key, required this.onReply});
+
+  final void Function(ChatMessage message) onReply;
+
+  @override
+  State<ChatMessages> createState() => _ChatMessagesState();
+}
+
+class _ChatMessagesState extends State<ChatMessages> {
+  /// uid → isOnline, kept live by a Firestore snapshot stream.
+  final Map<String, bool> _online = {};
+  StreamSubscription<QuerySnapshot>? _usersSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _usersSub = FirebaseFirestore.instance
+        .collection('users')
+        .snapshots()
+        .listen((snap) {
+      if (!mounted) return;
+      setState(() {
+        for (final doc in snap.docs) {
+          _online[doc.id] =
+              (doc.data() as Map<String, dynamic>)['isOnline'] as bool? ??
+                  false;
+        }
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _usersSub?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final authenticatedUser = FirebaseAuth.instance.currentUser!;
+    final me = FirebaseAuth.instance.currentUser!;
 
-    return StreamBuilder(
-      stream: FirebaseFirestore.instance
-          .collection('chat')
-          .orderBy(
-            'createdAt',
-            descending: true,
-          )
-          .snapshots(),
-      builder: (ctx, chatSnapshots) {
-        if (chatSnapshots.connectionState == ConnectionState.waiting) {
-          return const Center(
-            child: CircularProgressIndicator(),
+    return StreamBuilder<List<ChatMessage>>(
+      stream: ChatService.instance.messagesStream,
+      builder: (_, snap) {
+        // ── Loading ──
+        if (snap.connectionState == ConnectionState.waiting &&
+            !snap.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+
+        // ── Error ──
+        if (snap.hasError) {
+          return Center(child: Text(AppLanguage.t('something_wrong')));
+        }
+
+        // ── Filter: hide messages deleted for this user ──
+        final all = snap.data ?? [];
+        final messages = all
+            .where((m) => !m.deletedFor.contains(me.uid))
+            .toList();
+
+        // ── Empty state ──
+        if (messages.isEmpty) {
+          return Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.chat_bubble_outline_rounded,
+                  size: 64,
+                  color: Theme.of(context)
+                      .colorScheme
+                      .primary
+                      .withAlpha(70),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  AppLanguage.t('no_messages'),
+                  style: const TextStyle(
+                      color: Colors.grey, fontSize: 15),
+                ),
+              ],
+            ),
           );
         }
 
-        if (!chatSnapshots.hasData || chatSnapshots.data!.docs.isEmpty) {
-          return const Center(
-            child: Text('No messages found.'),
-          );
-        }
-
-        if (chatSnapshots.hasError) {
-          return const Center(
-            child: Text('Something went wrong...'),
-          );
-        }
-
-        final loadedMessages = chatSnapshots.data!.docs;
-
+        // ── Message list (reversed: newest at bottom) ──
         return ListView.builder(
-          padding: const EdgeInsets.only(
-            bottom: 40,
-            left: 13,
-            right: 13,
-          ),
+          padding: const EdgeInsets.symmetric(vertical: 8),
           reverse: true,
-          itemCount: loadedMessages.length,
-          itemBuilder: (ctx, index) {
-            final chatMessage = loadedMessages[index].data();
-            final nextChatMessage = index + 1 < loadedMessages.length
-                ? loadedMessages[index + 1].data()
-                : null;
+          itemCount: messages.length,
+          itemBuilder: (_, i) {
+            final msg  = messages[i];
+            final next = i + 1 < messages.length ? messages[i + 1] : null;
 
-            final currentMessageUserId = chatMessage['userId'];
-            final nextMessageUserId =
-                nextChatMessage != null ? nextChatMessage['userId'] : null;
-            final nextUserIsSame = nextMessageUserId == currentMessageUserId;
+            // "first in sequence" = the previous (visually higher/older) message
+            //  is from a different user, so we show the avatar + name.
+            final isFirstInSequence =
+                next == null || next.userId != msg.userId;
+            final isMe = me.uid == msg.userId;
 
-            if (nextUserIsSame) {
-              return MessageBubble.next(
-                message: chatMessage['text'],
-                isMe: authenticatedUser.uid == currentMessageUserId,
-              );
-            } else {
-              return MessageBubble.first(
-                userImage: chatMessage['userImage'],
-                username: chatMessage['username'],
-                message: chatMessage['text'],
-                isMe: authenticatedUser.uid == currentMessageUserId,
-              );
-            }
+            return MessageBubble(
+              key: ValueKey(msg.id),
+              message: msg,
+              isMe: isMe,
+              isFirstInSequence: isFirstInSequence,
+              isOnline: _online[msg.userId] ?? false,
+              onReply: () => widget.onReply(msg),
+            );
           },
         );
       },

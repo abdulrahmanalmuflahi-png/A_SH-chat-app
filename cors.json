@@ -1,0 +1,8 @@
+[
+  {
+    "origin": ["https://flutter-chat-app-def39.web.app"],
+    "method": ["GET", "HEAD"],
+    "responseHeader": ["Content-Type", "Range", "Accept-Ranges", "Content-Length"],
+    "maxAgeSeconds": 3600
+  }
+]

@@ -1,147 +1,499 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-// A MessageBubble for showing a single chat message on the ChatScreen.
+import '../l10n/translations.dart';
+import '../models/message_model.dart';
+import '../services/chat_service.dart';
+import 'voice_message_player.dart';
+
 class MessageBubble extends StatelessWidget {
-  // Create a message bubble which is meant to be the first in the sequence.
-  const MessageBubble.first({
-    super.key,
-    required this.userImage,
-    required this.username,
-    required this.message,
-    required this.isMe,
-  }) : isFirstInSequence = true;
-
-  // Create a amessage bubble that continues the sequence.
-  const MessageBubble.next({
+  const MessageBubble({
     super.key,
     required this.message,
     required this.isMe,
-  })  : isFirstInSequence = false,
-        userImage = null,
-        username = null;
+    required this.isFirstInSequence,
+    required this.isOnline,
+    required this.onReply,
+  });
 
-  // Whether or not this message bubble is the first in a sequence of messages
-  // from the same user.
-  // Modifies the message bubble slightly for these different cases - only
-  // shows user image for the first message from the same user, and changes
-  // the shape of the bubble for messages thereafter.
-  final bool isFirstInSequence;
-
-  // Image of the user to be displayed next to the bubble.
-  // Not required if the message is not the first in a sequence.
-  final String? userImage;
-
-  // Username of the user.
-  // Not required if the message is not the first in a sequence.
-  final String? username;
-  final String message;
-
-  // Controls how the MessageBubble will be aligned.
+  final ChatMessage message;
   final bool isMe;
+  final bool isFirstInSequence;
+  final bool isOnline;
+  final VoidCallback onReply;
+
+  // ─── Long-press options sheet ──────────────────────────────────────────────
+
+  void _showOptions(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) {
+        final scheme = Theme.of(context).colorScheme;
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Drag handle
+              Container(
+                width: 36,
+                height: 4,
+                margin: const EdgeInsets.symmetric(vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.grey[300],
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+
+              if (!message.deletedForEveryone) ...[
+                // Reply
+                _Option(
+                  icon: Icons.reply_rounded,
+                  label: AppLanguage.t('reply'),
+                  color: scheme.primary,
+                  onTap: () {
+                    Navigator.pop(context);
+                    onReply();
+                  },
+                ),
+
+                // Copy (text only)
+                if (message.type == MessageType.text &&
+                    message.text.isNotEmpty)
+                  _Option(
+                    icon: Icons.copy_rounded,
+                    label: AppLanguage.t('copy_text'),
+                    color: scheme.primary,
+                    onTap: () {
+                      Navigator.pop(context);
+                      Clipboard.setData(
+                          ClipboardData(text: message.text));
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        content: Text(AppLanguage.t('copied')),
+                        duration: const Duration(seconds: 1),
+                        behavior: SnackBarBehavior.floating,
+                      ));
+                    },
+                  ),
+              ],
+
+              // Delete for me (always available)
+              _Option(
+                icon: Icons.delete_outline_rounded,
+                label: AppLanguage.t('delete_for_me'),
+                color: Colors.orange,
+                onTap: () {
+                  Navigator.pop(context);
+                  ChatService.instance.deleteForMe(message.id);
+                },
+              ),
+
+              // Delete for everyone (own messages, not yet deleted)
+              if (isMe && !message.deletedForEveryone)
+                _Option(
+                  icon: Icons.delete_forever_rounded,
+                  label: AppLanguage.t('delete_for_everyone'),
+                  color: Colors.red,
+                  onTap: () {
+                    Navigator.pop(context);
+                    ChatService.instance
+                        .deleteForEveryone(message.id);
+                  },
+                ),
+
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  // ─── Build ─────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final scheme     = Theme.of(context).colorScheme;
+    final bubbleColor = isMe ? const Color(0xFFE8E8E8) : scheme.primary;
+    final textColor  = isMe ? Colors.black87 : Colors.white;
 
-    return Stack(
-      children: [
-        if (userImage != null)
-          Positioned(
-            top: 15,
-            // Align user image to the right, if the message is from me.
-            right: isMe ? 0 : null,
-            child: CircleAvatar(
-              backgroundImage: NetworkImage(
-                userImage!,
-              ),
-              backgroundColor: theme.colorScheme.primary.withAlpha(180),
-              radius: 23,
-            ),
-          ),
-        Container(
-          // Add some margin to the edges of the messages, to allow space for the
-          // user's image.
-          margin: const EdgeInsets.symmetric(horizontal: 46),
-          child: Row(
-            // The side of the chat screen the message should show at.
-            mainAxisAlignment:
-                isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
-            children: [
-              Column(
-                crossAxisAlignment:
-                    isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+    return GestureDetector(
+      onLongPress: () => _showOptions(context),
+      child: Padding(
+        padding: EdgeInsets.only(
+          top: isFirstInSequence ? 12 : 2,
+          left: 8,
+          right: 8,
+          bottom: 2,
+        ),
+        child: Row(
+          mainAxisAlignment:
+              isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            // Avatar — other user, first in sequence
+            if (!isMe && isFirstInSequence)
+              _Avatar(imageUrl: message.userImage, isOnline: isOnline)
+            else if (!isMe)
+              const SizedBox(width: 44),
+
+            const SizedBox(width: 6),
+
+            // Bubble column
+            Flexible(
+              child: Column(
+                crossAxisAlignment: isMe
+                    ? CrossAxisAlignment.end
+                    : CrossAxisAlignment.start,
                 children: [
-                  // First messages in the sequence provide a visual buffer at
-                  // the top.
-                  if (isFirstInSequence) const SizedBox(height: 18),
-                  if (username != null)
+                  // Username + online badge
+                  if (!isMe && isFirstInSequence)
                     Padding(
-                      padding: const EdgeInsets.only(
-                        left: 13,
-                        right: 13,
-                      ),
-                      child: Text(
-                        username!,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: Colors.black87,
-                        ),
+                      padding: const EdgeInsets.only(left: 4, bottom: 3),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            message.username,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                              color: scheme.primary,
+                            ),
+                          ),
+                          if (isOnline) ...[
+                            const SizedBox(width: 5),
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: const BoxDecoration(
+                                color: Colors.green,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              AppLanguage.t('online'),
+                              style: const TextStyle(
+                                  fontSize: 10, color: Colors.green),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
 
-                  // The "speech" box surrounding the message.
+                  // The bubble itself
                   Container(
+                    constraints: const BoxConstraints(maxWidth: 280),
                     decoration: BoxDecoration(
-                      color: isMe
-                          ? Colors.grey[300]
-                          : theme.colorScheme.secondary.withAlpha(200),
-                      // Only show the message bubble's "speaking edge" if first in
-                      // the chain.
-                      // Whether the "speaking edge" is on the left or right depends
-                      // on whether or not the message bubble is the current user.
+                      color: message.deletedForEveryone
+                          ? Colors.grey[100]
+                          : bubbleColor,
                       borderRadius: BorderRadius.only(
-                        topLeft: !isMe && isFirstInSequence
+                        topLeft: const Radius.circular(18),
+                        topRight: const Radius.circular(18),
+                        bottomLeft: isMe
+                            ? const Radius.circular(18)
+                            : Radius.zero,
+                        bottomRight: isMe
                             ? Radius.zero
-                            : const Radius.circular(12),
-                        topRight: isMe && isFirstInSequence
+                            : const Radius.circular(18),
+                      ),
+                      border: message.deletedForEveryone
+                          ? Border.all(color: Colors.grey[300]!)
+                          : null,
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.only(
+                        topLeft: const Radius.circular(18),
+                        topRight: const Radius.circular(18),
+                        bottomLeft: isMe
+                            ? const Radius.circular(18)
+                            : Radius.zero,
+                        bottomRight: isMe
                             ? Radius.zero
-                            : const Radius.circular(12),
-                        bottomLeft: const Radius.circular(12),
-                        bottomRight: const Radius.circular(12),
+                            : const Radius.circular(18),
                       ),
-                    ),
-                    // Set some reasonable constraints on the width of the
-                    // message bubble so it can adjust to the amount of text
-                    // it should show.
-                    constraints: const BoxConstraints(maxWidth: 200),
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 10,
-                      horizontal: 14,
-                    ),
-                    // Margin around the bubble.
-                    margin: const EdgeInsets.symmetric(
-                      vertical: 4,
-                      horizontal: 12,
-                    ),
-                    child: Text(
-                      message,
-                      style: TextStyle(
-                        // Add a little line spacing to make the text look nicer
-                        // when multilined.
-                        height: 1.3,
-                        color: isMe
-                            ? Colors.black87
-                            : theme.colorScheme.onSecondary,
+                      child: _BubbleBody(
+                        message:     message,
+                        isMe:        isMe,
+                        bubbleColor: bubbleColor,
+                        textColor:   textColor,
                       ),
-                      softWrap: true,
                     ),
                   ),
                 ],
               ),
-            ],
+            ),
+
+            // Avatar — own messages, first in sequence
+            if (isMe && isFirstInSequence) ...[
+              const SizedBox(width: 6),
+              _Avatar(imageUrl: message.userImage, isOnline: isOnline),
+            ] else if (isMe)
+              const SizedBox(width: 50),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ─── Avatar with optional green-dot ────────────────────────────────────────────
+
+class _Avatar extends StatelessWidget {
+  const _Avatar({required this.imageUrl, required this.isOnline});
+
+  final String imageUrl;
+  final bool   isOnline;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        CircleAvatar(
+          radius: 18,
+          backgroundImage:
+              imageUrl.isNotEmpty ? NetworkImage(imageUrl) : null,
+          child: imageUrl.isEmpty
+              ? const Icon(Icons.person, size: 18)
+              : null,
+        ),
+        if (isOnline)
+          Positioned(
+            right: 0,
+            bottom: 0,
+            child: Container(
+              width: 11,
+              height: 11,
+              decoration: BoxDecoration(
+                color: Colors.green,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+// ─── Bubble body (reply strip + content) ───────────────────────────────────────
+
+class _BubbleBody extends StatelessWidget {
+  const _BubbleBody({
+    required this.message,
+    required this.isMe,
+    required this.bubbleColor,
+    required this.textColor,
+  });
+
+  final ChatMessage message;
+  final bool        isMe;
+  final Color       bubbleColor;
+  final Color       textColor;
+
+  @override
+  Widget build(BuildContext context) {
+    // ── Deleted placeholder ──
+    if (message.deletedForEveryone) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.block_rounded, size: 15, color: Colors.grey),
+            const SizedBox(width: 6),
+            Text(
+              AppLanguage.t('deleted_message'),
+              style: const TextStyle(
+                color: Colors.grey,
+                fontStyle: FontStyle.italic,
+                fontSize: 13,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // Reply preview strip
+        if (message.replyTo != null)
+          _ReplyStrip(reply: message.replyTo!, isMe: isMe),
+
+        // Main content
+        _content(context),
+      ],
+    );
+  }
+
+  Widget _content(BuildContext context) {
+    switch (message.type) {
+      case MessageType.image:
+        return _ImageBubble(
+          url: message.mediaUrl ?? '',
+          textColor: textColor,
+        );
+
+      case MessageType.voice:
+        return Padding(
+          padding: const EdgeInsets.all(10),
+          child: VoiceMessagePlayer(
+            audioUrl: message.mediaUrl ?? '',
+            durationSeconds: message.audioDuration ?? 0,
+            isMe: isMe,
+          ),
+        );
+
+      case MessageType.text:
+      default:
+        return Padding(
+          padding:
+              const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Text(
+            message.text,
+            style: TextStyle(color: textColor, fontSize: 15, height: 1.35),
+          ),
+        );
+    }
+  }
+}
+
+// ─── Reply preview strip ────────────────────────────────────────────────────────
+
+class _ReplyStrip extends StatelessWidget {
+  const _ReplyStrip({required this.reply, required this.isMe});
+
+  final ReplyData reply;
+  final bool      isMe;
+
+  @override
+  Widget build(BuildContext context) {
+    final barColor = isMe
+        ? Theme.of(context).colorScheme.primary
+        : Colors.white;
+    final bg = isMe
+        ? Colors.black.withAlpha(15)
+        : Colors.white.withAlpha(35);
+    final fg = isMe ? Colors.black87 : Colors.white;
+
+    return Container(
+      margin:  const EdgeInsets.only(top: 8, left: 8, right: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border(left: BorderSide(color: barColor, width: 3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            reply.username,
+            style: TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 11,
+                color: barColor),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            reply.text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: fg.withAlpha(170)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─── Image bubble with fullscreen tap ──────────────────────────────────────────
+
+class _ImageBubble extends StatelessWidget {
+  const _ImageBubble({required this.url, required this.textColor});
+
+  final String url;
+  final Color  textColor;
+
+  void _openFullscreen(BuildContext context) {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          iconTheme: const IconThemeData(color: Colors.white),
+        ),
+        body: Center(
+          child: InteractiveViewer(
+            child: Image.network(url, fit: BoxFit.contain),
           ),
         ),
-      ],
+      ),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () => _openFullscreen(context),
+      child: Image.network(
+        url,
+        width: 230,
+        height: 230,
+        fit: BoxFit.cover,
+        loadingBuilder: (_, child, progress) {
+          if (progress == null) return child;
+          return Container(
+            width: 230,
+            height: 230,
+            color: Colors.black12,
+            child: const Center(child: CircularProgressIndicator()),
+          );
+        },
+        errorBuilder: (_, __, ___) => Container(
+          width: 160,
+          height: 80,
+          color: Colors.black12,
+          child: Icon(Icons.broken_image_outlined,
+              color: textColor.withAlpha(100)),
+        ),
+      ),
+    );
+  }
+}
+
+// ─── Bottom-sheet option tile ───────────────────────────────────────────────────
+
+class _Option extends StatelessWidget {
+  const _Option({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String   label;
+  final Color    color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: Icon(icon, color: color),
+      title: Text(label,
+          style: TextStyle(
+              color: color, fontWeight: FontWeight.w500)),
+      onTap: onTap,
     );
   }
 }

@@ -1,63 +1,98 @@
-import 'dart:io';
+// No dart:io import — uses XFile + Uint8List for cross-platform image display.
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
-class UserImagePicker extends StatefulWidget {
-  const UserImagePicker({
-    super.key,
-    required this.onPickImage,
-  });
+import '../l10n/translations.dart';
 
-  final void Function(File pickedImage) onPickImage;
+class UserImagePicker extends StatefulWidget {
+  const UserImagePicker({super.key, required this.onPickImage});
+
+  /// Delivers an [XFile] — works on Android, iOS, and Web.
+  final void Function(XFile image) onPickImage;
 
   @override
-  State<UserImagePicker> createState() {
-    return _UserImagePickerState();
-  }
+  State<UserImagePicker> createState() => _UserImagePickerState();
 }
 
 class _UserImagePickerState extends State<UserImagePicker> {
-  File? _pickedImageFile;
+  XFile?    _picked;
+  Uint8List? _previewBytes; // decoded once; avoids repeated readAsBytes calls
 
-  void _pickImage() async {
-    final pickedImage = await ImagePicker().pickImage(
-      source: ImageSource.camera,
-      imageQuality: 50,
-      maxWidth: 150,
+  Future<void> _pick(ImageSource source) async {
+    final result = await ImagePicker().pickImage(
+      source:       source,
+      imageQuality: 65,
+      maxWidth:     400,
     );
+    if (result == null) return;
 
-    if (pickedImage == null) {
-      return;
-    }
+    // readAsBytes() works on Android (file path), iOS (file path),
+    // and Web (blob URL) — Image.memory(bytes) then displays on all platforms.
+    final bytes = await result.readAsBytes();
 
     setState(() {
-      _pickedImageFile = File(pickedImage.path);
+      _picked       = result;
+      _previewBytes = bytes;
     });
+    widget.onPickImage(result);
+  }
 
-    widget.onPickImage(_pickedImageFile!);
+  void _showSheet() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => SafeArea(
+        child: Wrap(children: [
+          ListTile(
+            leading: const Icon(Icons.camera_alt_outlined),
+            title:   Text(AppLanguage.t('camera')),
+            onTap: () {
+              Navigator.pop(context);
+              _pick(ImageSource.camera);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library_outlined),
+            title:   Text(AppLanguage.t('gallery')),
+            onTap: () {
+              Navigator.pop(context);
+              _pick(ImageSource.gallery);
+            },
+          ),
+        ]),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.primary;
+
     return Column(
       children: [
-        CircleAvatar(
-          radius: 40,
-          backgroundColor: Colors.grey,
-          foregroundImage:
-              _pickedImageFile != null ? FileImage(_pickedImageFile!) : null,
+        GestureDetector(
+          onTap: _showSheet,
+          child: CircleAvatar(
+            radius:          44,
+            backgroundColor: color.withAlpha(25),
+            // Image.memory works on Android, iOS, and Web
+            foregroundImage: _previewBytes != null
+                ? MemoryImage(_previewBytes!)
+                : null,
+            child: _previewBytes == null
+                ? Icon(Icons.person_outline, size: 40, color: color)
+                : null,
+          ),
         ),
         TextButton.icon(
-          onPressed: _pickImage,
-          icon: const Icon(Icons.image),
-          label: Text(
-            'Add Image',
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.primary,
-            ),
-          ),
-        )
+          onPressed: _showSheet,
+          icon:      const Icon(Icons.image_outlined),
+          label:     Text(AppLanguage.t('add_image')),
+        ),
       ],
     );
   }
